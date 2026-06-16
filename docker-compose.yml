@@ -1,0 +1,104 @@
+version: "3.9"
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Структура репо для этого compose-файла:
+#
+#   payouts-platform/
+#   ├── docker-compose.yml          <- этот файл
+#   ├── auth-service/               <- содержимое auth-service-new-main
+#   │   ├── Dockerfile
+#   │   ├── .env
+#   │   ├── main.py
+#   │   └── ...
+#   └── contracts-service/          <- содержимое contracts-service
+#       ├── Dockerfile
+#       ├── .env
+#       ├── main.go
+#       └── ...
+#
+# Если структура другая — поменяй пути в build.context ниже.
+# ──────────────────────────────────────────────────────────────────────────────
+
+services:
+
+  # ── Auth service ────────────────────────────────────────────────────────────
+  auth-db:
+    image: postgres:15-alpine
+    container_name: auth_postgres_db
+    restart: always
+    environment:
+      POSTGRES_USER: auth_admin
+      POSTGRES_PASSWORD: super_secret_password
+      POSTGRES_DB: auth_db
+    ports:
+      - "5435:5432"
+    volumes:
+      - auth_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U auth_admin -d auth_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks: [payouts-net]
+
+  auth-service:
+    build: ./auth-service
+    container_name: auth_service
+    restart: always
+    env_file:
+      - ./auth-service/.env
+    environment:
+      # host = имя сервиса auth-db в этой же сети
+      DATABASE_URL: postgresql+asyncpg://auth_admin:super_secret_password@auth-db:5432/auth_db
+    ports:
+      - "8000:8000"
+    depends_on:
+      auth-db:
+        condition: service_healthy
+    networks: [payouts-net]
+
+  # ── Contracts service ───────────────────────────────────────────────────────
+  contracts-db:
+    image: postgres:15-alpine
+    container_name: contracts_postgres_db
+    restart: always
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: password
+      POSTGRES_DB: payouts_db
+    ports:
+      - "5436:5432"
+    volumes:
+      - contracts_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d payouts_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks: [payouts-net]
+
+  contracts-service:
+    build: ./contracts-service
+    container_name: contracts_service
+    restart: always
+    environment:
+      DATABASE_URL: postgres://postgres:password@contracts-db:5432/payouts_db
+      PORT: "8001"
+      # host = имя сервиса auth-service в этой же сети, порт — внутренний (из Dockerfile auth-service)
+      AUTH_SERVICE_URL: http://auth-service:8000
+    ports:
+      - "8001:8001"
+    depends_on:
+      contracts-db:
+        condition: service_healthy
+      auth-service:
+        condition: service_started
+    networks: [payouts-net]
+
+networks:
+  payouts-net:
+    driver: bridge
+
+volumes:
+  auth_pgdata:
+  contracts_pgdata:
